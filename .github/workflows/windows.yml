@@ -8,6 +8,11 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:    # "Run workflow" button on the Actions tab
+  # Weekly, so a new Windows time zone or tz data change shows up without a
+  # commit. GitHub disables scheduled runs after 60 days without repository
+  # activity; re-enable from the Actions tab if that happens.
+  schedule:
+    - cron: '17 6 * * 1'    # Mondays 06:17 UTC
 
 permissions:
   contents: read
@@ -26,6 +31,25 @@ jobs:
         with:
           perl-version: '5.42'
           distribution: strawberry
+
+      # Strawberry as installed, before anything is upgraded: most users have
+      # its bundled (older) DateTime::TimeZone. prove -l tests this checkout's
+      # lib, not the copy of this module that Strawberry bundles.
+      - name: Show bundled versions
+        run: |
+          # Single quotes so PowerShell leaves the $ variables for Perl.
+          perl -e 'for my $m (qw(DateTime DateTime::TimeZone DateTime::TimeZone::Local::Win32)) { my $v = eval qq{require $m; $m->VERSION}; printf qq{%s %s\n}, $m, defined $v ? $v : q{not installed} } my $iana = eval { DateTime::TimeZone->new(name => q{America/Havana})->olson_version }; printf qq{IANA data %s\n}, defined $iana ? $iana : q{n/a}'
+
+      # What a user's install runs: no testing variables.
+      - name: Test on bundled modules, as installed
+        run: prove -l t
+
+      # What a CPAN Testers machine runs. Never AUTHOR_TESTING here: author
+      # checks expect the newest DateTime::TimeZone.
+      - name: Test on bundled modules, as automated testing
+        env:
+          AUTOMATED_TESTING: 1
+        run: prove -l t
 
       # Latest DateTime::TimeZone from CPAN, so the test compares Windows
       # against the newest IANA data.
