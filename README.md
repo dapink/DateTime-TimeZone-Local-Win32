@@ -19,6 +19,15 @@ my $tz = DateTime::TimeZone::Local->TimeZone();
 This module provides methods for determining the local time zone on a
 Windows platform.
 
+# REQUIREMENTS
+
+This module is used by DateTime::TimeZone, which lists it as a
+prerequisite on Windows, so it is installed with DateTime::TimeZone. It
+does not list DateTime::TimeZone as a prerequisite,
+because that would be circular: install DateTime (which installs
+DateTime::TimeZone) to use it. Until DateTime is installed, the tests
+that need it are skipped.
+
 # HOW THE TIME ZONE IS DETERMINED
 
 This class tries the following methods of determining the local time
@@ -26,7 +35,9 @@ zone:
 
 - $ENV{TZ}
 
-    It checks `$ENV{TZ}` for a valid time zone name.
+    It checks `$ENV{TZ}`. A time zone name that DateTime::TimeZone
+    accepts is used. Anything else, such as a POSIX rule string like
+    `CET-1CEST,M3.5.0,M10.5.0/3`, is ignored and the registry is used.
 
 - Windows Registry
 
@@ -35,25 +46,37 @@ zone:
 
     - Windows Vista, 2008 Server and newer Windows operating systems
 
-        We look in "SYSTEM/CurrentControlSet/Control/TimeZoneInformation/" for
-        a node named "/TimeZoneKeyName". If this exists, we use this key to
-        look up the IANA time zone name in our mapping.
+        We read the value TimeZoneKeyName in
+        "SYSTEM/CurrentControlSet/Control/TimeZoneInformation/". If it is set,
+        we use it to look up the IANA time zone name in our mapping. On Windows
+        2008 Server the value has extra data after a null character, which we
+        remove.
 
     - Windows NT, Windows 2000, Windows XP, Windows 2003 Server
 
         We look in "SOFTWARE/Microsoft/Windows NT/CurrentVersion/Time Zones/"
         and loop through all of its sub keys.
 
-        For each sub key, we compare the value of the key with "/Std" appended
-        to the end to the value of
-        "SYSTEM/CurrentControlSet/Control/TimeZoneInformation/StandardName". This
-        gives us the _English_ name of the Windows time zone, which we use to
-        look up the IANA time zone name.
+        For each sub key, we compare its Std value with the value
+        StandardName in "SYSTEM/CurrentControlSet/Control/TimeZoneInformation/".
+        The sub key that matches gives us the _English_ name of the Windows
+        time zone, which we use to look up the IANA time zone name.
+
+        On Windows Vista and newer without TimeZoneKeyName, StandardName is a
+        resource string such as "@tzres.dll,-112", so we compare it with each
+        sub key's MUI\_Std value as well.
 
     - Windows 95, Windows 98, Windows Millennium Edition
 
         The algorithm is the same as for NT, but we loop through the sub keys
         of "SOFTWARE/Microsoft/Windows/CurrentVersion/Time Zones/"
+
+The name of the returned time zone can differ from the name in our
+mapping, because DateTime::TimeZone resolves links. For example,
+Greenland Standard Time maps to America/Godthab, and DateTime::TimeZone
+2.39 and newer name that time zone America/Nuuk. Windows time zones
+that are a fixed offset, such as Dateline Standard Time, have an offset
+as their name, such as `-1200`.
 
 # IF THE TIME ZONE CANNOT BE DETERMINED
 
@@ -62,7 +85,19 @@ whose IANA time zone the installed DateTime::TimeZone cannot load, the
 lookup dies with a message that starts with "Cannot determine local
 time zone", names the Windows time zone, and says what to upgrade.
 This usually means Windows has a time zone that is newer than this
-module or than DateTime::TimeZone.
+module or than DateTime::TimeZone. To see which Windows time zone this
+machine is set to:
+
+```
+reg query "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v TimeZoneKeyName
+```
+
+If the message does not name a Windows time zone, this module may have
+failed to load; this command shows why:
+
+```
+perl -MDateTime::TimeZone::Local::Win32 -e1
+```
 
 If you cannot upgrade yet, name the time zone in your program. Either
 pass an IANA name instead of "local":

@@ -51,19 +51,17 @@ The distribution is built with [Dist::Zilla](https://dzil.org/). On Windows:
     dzil test
 
 `dzil test` sets `AUTHOR_TESTING`, so it checks every Windows time zone in
-your registry against the table and loads the IANA time zone each one maps
-to. If your DateTime::TimeZone is too old to load one of them, that test
-fails; upgrade it first (`cpanm DateTime::TimeZone`).
+your registry against the table, loads the IANA time zone each one maps to,
+and compares each time zone's offsets with DateTime::TimeZone. If your
+DateTime::TimeZone is too old to load one of them, that test fails; upgrade
+it first (`cpanm DateTime::TimeZone`). The tests only read the registry, so
+they need no administrator prompt. `dzil test --release` adds the release
+tests that `dzil release` runs.
 
-From an elevated (administrator) prompt, `dzil test` also looks up each
-Windows time zone through the registry and compares its offsets with
-DateTime::TimeZone. To do that it sets the time zone name in the registry once
-for each time zone and puts it back afterwards. Do not interrupt it (Ctrl-C):
-the name can be left changed. To check it:
+`t/02-registry-paths.t` tests the registry lookup for every Windows version
+against an in-memory registry, so it and `t/03-mapping-table.t` also run
+without Windows (they need only Try::Tiny):
 
-    reg query "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v TimeZoneKeyName
-
-From a normal prompt nothing is written. `dzil test --release` adds the
-release tests that `dzil release` runs.
+    prove -l t/02-registry-paths.t t/03-mapping-table.t
 
 Pull requests are also tested on a Windows runner with GitHub Actions.
