@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+2.10    2026-11-29
+
     - Find the Windows time zone more reliably when TimeZoneKeyName is
       missing or the registry is incomplete: no more dying or warnings, and
       on Windows Vista and newer StandardName is also matched against each
