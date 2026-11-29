@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+2.09    2026-11-28
+
     - When the local time zone cannot be determined, the error now names the
       Windows time zone and says how to fix it: either this module does not
       know the Windows time zone, or DateTime::TimeZone cannot load the IANA

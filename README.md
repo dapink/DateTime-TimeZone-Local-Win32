@@ -4,7 +4,7 @@ DateTime::TimeZone::Local::Win32 - Determine the local system's time zone on Win
 
 # VERSION
 
-version 2.08
+version 2.09
 
 # SYNOPSIS
 
