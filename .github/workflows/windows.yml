@@ -19,8 +19,16 @@ permissions:
 
 jobs:
   test:
+    # The newest Strawberry, and an older one whose bundled
+    # DateTime::TimeZone is much older: many people install Strawberry once
+    # and never upgrade its modules.
+    name: Strawberry ${{ matrix.perl }}
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false    # finish both versions even if one fails
+      matrix:
+        perl: ['5.42', '5.32']
     defaults:
       run:
         shell: pwsh
@@ -29,7 +37,7 @@ jobs:
 
       - uses: shogo82148/actions-setup-perl@v1
         with:
-          perl-version: '5.42'
+          perl-version: ${{ matrix.perl }}
           distribution: strawberry
 
       # Strawberry as installed, before anything is upgraded: most users have
@@ -41,8 +49,7 @@ jobs:
           perl -e 'for my $m (qw(DateTime DateTime::TimeZone DateTime::TimeZone::Local::Win32)) { my $v = eval qq{require $m; $m->VERSION}; printf qq{%s %s\n}, $m, defined $v ? $v : q{not installed} } my $iana = eval { DateTime::TimeZone->new(name => q{America/Havana})->olson_version }; printf qq{IANA data %s\n}, defined $iana ? $iana : q{n/a}'
 
       # What a user's install runs: no testing variables. -v in both bundled
-      # steps, so the log shows which check each zone got ("from Windows" or
-      # "from Hash").
+      # steps, so the log shows each check by name.
       - name: Test on bundled modules, as installed
         run: prove -lv t
 
@@ -73,7 +80,7 @@ jobs:
           # Single quotes so PowerShell leaves the $ variables for Perl.
           perl -MDateTime -MDateTime::TimeZone -e 'printf qq{Perl %vd, DateTime %s, DateTime::TimeZone %s (IANA %s)\n}, $^V, $DateTime::VERSION, $DateTime::TimeZone::VERSION, DateTime::TimeZone->new(name => q{America/Havana})->olson_version'
 
-      # The runner is an administrator, so the registry-based checks run too.
+      # Author testing adds the offset comparisons with Windows' own rules.
       - name: Run full Windows time zone test
         if: ${{ !cancelled() }}
         env:
