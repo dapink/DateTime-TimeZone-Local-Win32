@@ -55,6 +55,38 @@ zone:
         The algorithm is the same as for NT, but we loop through the sub keys
         of "SOFTWARE/Microsoft/Windows/CurrentVersion/Time Zones/"
 
+# IF THE TIME ZONE CANNOT BE DETERMINED
+
+If Windows is set to a time zone that this module does not know, or
+whose IANA time zone the installed DateTime::TimeZone cannot load, the
+lookup dies with a message that starts with "Cannot determine local
+time zone", names the Windows time zone, and says what to upgrade.
+This usually means Windows has a time zone that is newer than this
+module or than DateTime::TimeZone.
+
+If you cannot upgrade yet, name the time zone in your program. Either
+pass an IANA name instead of "local":
+
+```perl
+my $tz = DateTime::TimeZone->new( name => 'America/New_York' );
+```
+
+or set `TZ` only while the local time zone is looked up. `TZ` is
+checked before the registry:
+
+```perl
+my $tz = do {
+    local $ENV{TZ} = 'America/New_York';
+    DateTime::TimeZone->new( name => 'local' );
+};
+```
+
+Do not set `TZ` to an IANA name for the whole machine or in a Command
+Prompt. The Windows C runtime reads `TZ` in its own format (such as
+EST5EDT) and does not understand IANA names, so Perl's own
+`localtime`, and other programs started from that prompt, show the
+wrong time.
+
 # AUTHORS
 
 - David Pinkowitz &lt;dapink\_cpan@pinkowitz.com>

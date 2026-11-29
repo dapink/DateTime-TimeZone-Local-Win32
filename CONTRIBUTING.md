@@ -33,6 +33,10 @@ When adding a Windows time zone to the table:
 4. Never remove an entry. Older versions of Windows report older names, and a
    machine may still be set to a zone Microsoft has marked obsolete.
 
+Add a new name to the list at the end of `t/03-mapping-table.t` as well. That
+test fails if a name in the table is missing from the list, or a name in the
+list is missing from the table.
+
 Please don't change an existing mapping unless it gives a wrong result. CLDR's
 [windowsZones.xml](https://github.com/unicode-org/cldr/blob/main/common/supplemental/windowsZones.xml)
 is a useful reference for new zones.
@@ -46,10 +50,20 @@ The distribution is built with [Dist::Zilla](https://dzil.org/). On Windows:
     dzil listdeps --author --missing | cpanm
     dzil test
 
-The tests that compare every Windows time zone's offsets with
-DateTime::TimeZone temporarily set the time zone name in the registry, so
-they only run from an elevated (administrator) prompt:
+`dzil test` sets `AUTHOR_TESTING`, so it checks every Windows time zone in
+your registry against the table and loads the IANA time zone each one maps
+to. If your DateTime::TimeZone is too old to load one of them, that test
+fails; upgrade it first (`cpanm DateTime::TimeZone`).
 
-    dzil test --release --automated
+From an elevated (administrator) prompt, `dzil test` also looks up each
+Windows time zone through the registry and compares its offsets with
+DateTime::TimeZone. To do that it sets the time zone name in the registry once
+for each time zone and puts it back afterwards. Do not interrupt it (Ctrl-C):
+the name can be left changed. To check it:
+
+    reg query "HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation" /v TimeZoneKeyName
+
+From a normal prompt nothing is written. `dzil test --release` adds the
+release tests that `dzil release` runs.
 
 Pull requests are also tested on a Windows runner with GitHub Actions.

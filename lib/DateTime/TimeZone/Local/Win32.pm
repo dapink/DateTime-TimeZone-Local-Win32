@@ -65,7 +65,7 @@ sub EnvVars { return 'TZ' }
         'Cen. Australia Standard Time'    => 'Australia/Adelaide',
         'Central'                         => 'America/Chicago',
         'Central America Standard Time'   => 'America/Tegucigalpa',
-        'Central Asia'                    => 'Asia/Almaty',
+        'Central Asia'                    => 'Asia/Bishkek',
         'Central Asia Standard Time'      => 'Asia/Bishkek',
         'Central Brazilian Standard Time' => 'America/Cuiaba',
         'Central Europe'                  => 'Europe/Prague',
@@ -136,7 +136,7 @@ sub EnvVars { return 'TZ' }
         'Mauritius Standard Time'         => 'Indian/Mauritius',
         'Mexico'                          => 'America/Mexico_City',
         'Mexico Standard Time'            => 'America/Mexico_City',
-        'Mexico Standard Time 2'          => 'America/Chihuahua',
+        'Mexico Standard Time 2'          => 'America/Mazatlan',
         'Mid-Atlantic'                    => 'Atlantic/South_Georgia',
         'Mid-Atlantic Standard Time'      => 'Atlantic/South_Georgia',
         'Middle East Standard Time'       => 'Asia/Beirut',
@@ -266,17 +266,60 @@ sub EnvVars { return 'TZ' }
 
         my $win_name = $class->_FindWindowsTZName();
 
+        return unless defined $win_name;
+
+        # On Windows 2008 Server, there is additional junk after a
+        # null character. Strip it here too, so that the errors below
+        # show only the name.
+        $win_name =~ s/\0.*$//s;
+
+        return if $win_name eq q{};
+
+        # If this returns nothing, TimeZone() in DateTime::TimeZone::Local
+        # dies with only "Cannot determine local time zone". Say what is
+        # wrong and how to fix it instead, starting with the same words.
         my $iana = $class->_WindowsToIANA($win_name);
 
-        return unless $iana;
+        die 'Cannot determine local time zone: the Windows time zone'
+            . " '$win_name' is not known to "
+            . __PACKAGE__ . q{ } . _VersionOf(__PACKAGE__)
+            . '. Install the latest version (cpanm ' . __PACKAGE__ . ')'
+            . ' or, in your program, set $ENV{TZ} to an IANA time zone'
+            . ' name such as America/New_York (see the documentation of'
+            . ' this module). If the latest version does'
+            . ' not know it either, please report it at'
+            . " https://github.com/dapink/DateTime-TimeZone-Local-Win32/issues\n"
+            unless defined $iana;
 
-        return unless $class->_IsValidName($iana);
+        my $tz;
+        if ( $class->_IsValidName($iana) ) {
+            $tz = try {
+                local $SIG{__DIE__};
+                DateTime::TimeZone->new( name => $iana );
+            };
+        }
 
-        return try {
-            local $SIG{__DIE__};
-            DateTime::TimeZone->new( name => $iana );
-        };
+        die 'Cannot determine local time zone: the Windows time zone'
+            . " '$win_name' maps to the IANA time zone '$iana', which"
+            . ' DateTime::TimeZone ' . _VersionOf('DateTime::TimeZone')
+            . ' cannot load. A newer DateTime::TimeZone may be needed'
+            . ' (cpanm DateTime::TimeZone); or, in your program, set'
+            . ' $ENV{TZ} to an IANA time zone name it knows (see the'
+            . ' documentation of ' . __PACKAGE__ . ").\n"
+            unless $tz;
+
+        return $tz;
     }
+}
+
+# The version of a loaded module, for error messages. In a source
+# checkout Dist::Zilla has not added $VERSION yet.
+sub _VersionOf {
+    my $module = shift;
+
+    my $version = $module->VERSION();
+
+    return defined $version ? $version : 'in development';
 }
 
 sub _FindWindowsTZName {
@@ -377,5 +420,33 @@ of "SOFTWARE/Microsoft/Windows/CurrentVersion/Time Zones/"
 =back
 
 =back
+
+=head1 IF THE TIME ZONE CANNOT BE DETERMINED
+
+If Windows is set to a time zone that this module does not know, or
+whose IANA time zone the installed DateTime::TimeZone cannot load, the
+lookup dies with a message that starts with "Cannot determine local
+time zone", names the Windows time zone, and says what to upgrade.
+This usually means Windows has a time zone that is newer than this
+module or than DateTime::TimeZone.
+
+If you cannot upgrade yet, name the time zone in your program. Either
+pass an IANA name instead of "local":
+
+  my $tz = DateTime::TimeZone->new( name => 'America/New_York' );
+
+or set C<TZ> only while the local time zone is looked up. C<TZ> is
+checked before the registry:
+
+  my $tz = do {
+      local $ENV{TZ} = 'America/New_York';
+      DateTime::TimeZone->new( name => 'local' );
+  };
+
+Do not set C<TZ> to an IANA name for the whole machine or in a Command
+Prompt. The Windows C runtime reads C<TZ> in its own format (such as
+EST5EDT) and does not understand IANA names, so Perl's own
+C<localtime>, and other programs started from that prompt, show the
+wrong time.
 
 =cut
