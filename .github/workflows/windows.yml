@@ -40,25 +40,31 @@ jobs:
           # Single quotes so PowerShell leaves the $ variables for Perl.
           perl -e 'for my $m (qw(DateTime DateTime::TimeZone DateTime::TimeZone::Local::Win32)) { my $v = eval qq{require $m; $m->VERSION}; printf qq{%s %s\n}, $m, defined $v ? $v : q{not installed} } my $iana = eval { DateTime::TimeZone->new(name => q{America/Havana})->olson_version }; printf qq{IANA data %s\n}, defined $iana ? $iana : q{n/a}'
 
-      # What a user's install runs: no testing variables.
+      # What a user's install runs: no testing variables. -v in both bundled
+      # steps, so the log shows which check each zone got ("from Windows" or
+      # "from Hash").
       - name: Test on bundled modules, as installed
-        run: prove -l t
+        run: prove -lv t
 
       # What a CPAN Testers machine runs. Never AUTHOR_TESTING here: author
       # checks expect the newest DateTime::TimeZone.
       - name: Test on bundled modules, as automated testing
         env:
           AUTOMATED_TESTING: 1
-        run: prove -l t
+        run: prove -lv t
 
       # Latest DateTime::TimeZone from CPAN, so the test compares Windows
-      # against the newest IANA data.
+      # against the newest IANA data. This step and the ones after it run even
+      # if a bundled step failed, so the full test and the versions still show;
+      # the job still fails.
       - name: Install dependencies
+        if: ${{ !cancelled() }}
         run: cpanm --notest DateTime DateTime::TimeZone Try::Tiny Win32::TieRegistry
 
       # Windows build and time zone data level next to the IANA data level,
       # so an offset failure shows whether this machine's Windows is behind.
       - name: Show versions
+        if: ${{ !cancelled() }}
         run: |
           $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
           "Windows build: $($cv.CurrentBuild).$($cv.UBR)"
@@ -69,6 +75,7 @@ jobs:
 
       # The runner is an administrator, so the registry-based checks run too.
       - name: Run full Windows time zone test
+        if: ${{ !cancelled() }}
         env:
           AUTOMATED_TESTING: 1
           AUTHOR_TESTING: 1
