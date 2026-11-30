@@ -52,6 +52,10 @@ my $TZDataDifference;
 # cannot load, reported once after all the zones are tested.
 my %Unloadable;
 
+# Offset mismatches excused as TODO because Windows and DateTime::TimeZone
+# use different releases of the time zone data, listed once at the end.
+my %Excused;
+
 # This machine's own time zone, looked up the way DateTime::TimeZone does. If
 # Windows has a time zone newer than this module, that should not fail an
 # ordinary install, so it is a diag except for the author.
@@ -162,6 +166,7 @@ SKIP: {
 }
 
 report_unloadable();
+report_excused();
 
 # FromRegistry says which Windows time zone it could not use, and why. These
 # replace the registry lookup, so they change nothing on the machine.
@@ -220,6 +225,21 @@ sub report_unloadable {
             'DateTime::TimeZone can load the IANA time zone of every Windows time zone tested'
         );
     }
+}
+
+# One message listing every offset mismatch that was excused as TODO, so
+# the log shows them in one place. Excusing them all is right while the data
+# releases differ, but it would also hide a wrong mapping in this table.
+sub report_excused {
+    my @names = sort keys %Excused;
+
+    return unless @names;
+
+    diag(
+        join "\n",
+        "Offset differences excused as TODO ($TZDataDifference):",
+        map { "    $_ - " . join( '; ', @{ $Excused{$_} } ) } @names
+    );
 }
 
 sub get_dt_by_week_and_day {
@@ -296,6 +316,12 @@ sub get_windows_timezone_offsets {
             push @offsets, $windows_tz_info->{'bias'} * -1;
             next;
         }
+
+        # Windows gives the change back to standard time as a daylight time
+        # clock time (for example 02:00 daylight time). Built in the IANA
+        # time zone, that clock time falls one hour after the real change,
+        # so a "current time" check run in that hour can report a false
+        # mismatch. Too rare to be worth more code.
 
         # standard time
         my $standard_date = get_dt_by_week_and_day(
@@ -407,6 +433,15 @@ sub get_windows_tz_info {
             'daylightMilliseconds'
         } = unpack("lllvvvvvvvvvvvvvvvv", $tzi);
 
+    # A non-zero year would mean an absolute date (the day field is then the
+    # day of the month), which get_dt_by_week_and_day does not decode. The
+    # registry is not known to use that form; say so if it ever does.
+    foreach my $which (qw( standard daylight )) {
+        my $year_field = $windows_tz_info->{"${which}Year"};
+        diag( "$windows_tz_name: the $which date has year $year_field, which this test does not decode" )
+            if $year_field;
+    }
+
     return $windows_tz_info;
 }
 
@@ -461,11 +496,14 @@ sub get_next_first_of_month {
     my $now = shift;
     my $month = shift;
 
+    # Noon, so that a time zone changing at midnight on the 1st cannot make
+    # the time invalid or ambiguous.
     my $dt = DateTime->new(
         time_zone => $now->time_zone(),
         year => $now->year(),
         month => $month,
         day => 1,
+        hour => 12,
     );
     $dt->add( years => 1 ) if DateTime->compare( $dt, $now ) < 0;
 
@@ -491,7 +529,10 @@ sub windows_tz_names {
 sub test_windows_zone {
     my $windows_tz_name = shift;
     my $iana_name      = shift;
-    my %KnownBad = map { $_ => 1 } ();
+    # Windows time zones whose offsets are known to differ from IANA's, each
+    # with the reason. Their offset checks are TODO. For example:
+    #     'Morocco Standard Time' => 'Windows has no rule yet for Ramadan 2028',
+    my %KnownBad = ();
 
     my $shown = shown_name( $windows_tz_name );
 
@@ -568,8 +609,7 @@ sub test_windows_zone {
 
             if ( $KnownBad{$windows_tz_name} ) {
             TODO: {
-                    local $TODO
-                        = "Microsoft has some out-of-date time zones relative to IANA";
+                    local $TODO = $KnownBad{$windows_tz_name};
 
                     is(
                         $windows_offset, $dt_offset,
@@ -610,8 +650,11 @@ sub is_windows_offset {
     my ( $windows_tz_name, $when, $windows_offset, $iana_offset ) = @_;
 
     local $TODO;
-    $TODO = $TZDataDifference
-        if $TZDataDifference ne '' && $windows_offset != $iana_offset;
+    if ( $TZDataDifference ne '' && $windows_offset != $iana_offset ) {
+        $TODO = $TZDataDifference;
+        push @{ $Excused{$windows_tz_name} },
+            "$when: Windows $windows_offset, IANA $iana_offset";
+    }
 
     is(
         $windows_offset, $iana_offset,

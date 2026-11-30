@@ -2,6 +2,11 @@
 
     - Declare Perl 5.8.4 as the minimum, the same as DateTime::TimeZone.
 
+    - Tests: for author testing, offset differences excused because Windows
+      and DateTime::TimeZone use different time zone data releases are listed
+      once at the end, and February 1 and August 1 are checked at noon
+      instead of midnight.
+
 2.10    2026-11-29
 
     - Find the Windows time zone more reliably when TimeZoneKeyName is
