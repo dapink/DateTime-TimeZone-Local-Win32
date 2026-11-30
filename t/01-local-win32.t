@@ -6,9 +6,16 @@ use constant {
     # this module.
     DT_TZ_FLOOR => '1.80',
     SECONDS_PER_HOUR => 60 * 60,
+    SECONDS_PER_DAY  => 24 * 60 * 60,
     MINUTES_PER_HOUR => 60,
+    # How many of the next clock changes to check around, and how far ahead
+    # to look for them.
+    CLOCK_CHANGES      => 2,
+    CLOCK_CHANGE_DAYS  => 400,
 };
 
+use File::Temp qw( tempfile );
+use MIME::Base64 qw( encode_base64 );
 use Test::More 0.88;
 
 # DateTime::TimeZone installs this module on Windows, so on a new machine this
@@ -56,6 +63,56 @@ my %Unloadable;
 # use different releases of the time zone data, listed once at the end.
 my %Excused;
 
+# For author testing, the moments at which each Windows time zone's offset is
+# compared with IANA's, and Windows' offset at each from .NET: Windows time
+# zone => { checks => [ [ description, DateTime ], ... ], windows => [ minutes,
+# ... ] or error => why }. Filled by prepare_offset_checks().
+my %OffsetChecks;
+
+# True when .NET could not be asked at all (reported once, as one failure).
+my $DotNetFailed;
+
+# Also checked a day and half an hour either side of their next clock
+# changes: the US rule (02:00 local time), the EU rule (01:00 UTC
+# everywhere), and Adelaide (UTC+09:30, with daylight time across the new
+# year). Checking every time zone would test Microsoft's data more than this
+# module's table: in 2026 Windows still changed Moldova's clocks an hour
+# before Moldova did.
+my %ClockChangeZones = map { $_ => 1 }
+    'Eastern Standard Time',
+    'W. Europe Standard Time',
+    'Cen. Australia Standard Time';
+
+# Asks .NET's TimeZoneInfo, which applies the registry's rules (TZI and
+# Dynamic DST) the way Windows itself does, for Windows' offsets. One
+# PowerShell run for all the time zones: each line of the file named by
+# DT_TZ_LOCAL_WIN32_MOMENTS is a Windows time zone name and Unix times,
+# tab-separated; each output line is the name and the offset in minutes at
+# each time, or the name, "error" and why. ASCII only, as -EncodedCommand
+# needs UTF-16 and this is converted by inserting a null after each byte.
+# Only .NET calls, no cmdlets: loading a cmdlet's module makes PowerShell
+# write a progress message to stderr, as XML when stderr is not a console.
+my $DOTNET_OFFSETS = <<'END_POWERSHELL';
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+foreach ($line in [IO.File]::ReadAllLines($env:DT_TZ_LOCAL_WIN32_MOMENTS)) {
+    $fields = $line.Split("`t")
+    try {
+        $zone = [TimeZoneInfo]::FindSystemTimeZoneById($fields[0])
+        $out = @($fields[0])
+        for ($i = 1; $i -lt $fields.Count; $i++) {
+            $ticks = 621355968000000000 + [long]$fields[$i] * 10000000
+            $instant = [DateTimeOffset]::MinValue.AddTicks($ticks)
+            $out += $zone.GetUtcOffset($instant).TotalMinutes
+        }
+        $out -join "`t"
+    }
+    catch {
+        "$($fields[0])`terror`t$($_.Exception.GetType().Name): $($_.Exception.Message -replace '\s+', ' ')"
+    }
+}
+END_POWERSHELL
+
 # This machine's own time zone, looked up the way DateTime::TimeZone does. If
 # Windows has a time zone newer than this module, that should not fail an
 # ordinary install, so it is a diag except for the author.
@@ -77,7 +134,10 @@ my %Excused;
 }
 
 {
-    foreach my $win_tz_name ( windows_tz_names() ) {
+    my @win_tz_names = windows_tz_names();
+    prepare_offset_checks(@win_tz_names) if $ENV{'AUTHOR_TESTING'};
+
+    foreach my $win_tz_name (@win_tz_names) {
         SKIP: {
             unless ( $ENV{'AUTOMATED_TESTING'}
                 || $ENV{'RELEASE_TESTING'}
@@ -242,207 +302,153 @@ sub report_excused {
     );
 }
 
-sub get_dt_by_week_and_day {
-    my $year = shift;
-    my $month = shift;
-    my $day_of_week = shift || 7; # Windows representation of Sunday is 0 while DateTime is 7
-    my $week = shift;
-    my $hour = shift;
-    my $minute = shift;
-    my $second = shift;
-    my $millisecond = shift;
-    my $time_zone = shift;
+# For author testing: the moments at which each Windows time zone's offset is
+# compared with IANA's, and Windows' offsets at them, all from one run of .NET.
+# The moments are instants, so no local time is skipped or ambiguous.
+sub prepare_offset_checks {
+    my @win_tz_names = @_;
 
-    my $dt = DateTime->last_day_of_month(
-        time_zone => $time_zone,
-        year => $year,
-        month => $month,
-        hour => 12 # setting to noon local time to avoid any time invalid times (will be updated later in this subroutine)
-    );
+    my $now = time;
+    my %epochs;
+    foreach my $windows_tz_name (@win_tz_names) {
+        my $mapped = DateTime::TimeZone::Local::Win32->_WindowsToIANA($windows_tz_name);
+        next unless defined $mapped && DateTime::TimeZone->is_valid_name($mapped);
+        my $tz = DateTime::TimeZone->new( name => $mapped );
+        my $dt = DateTime->from_epoch( epoch => $now, time_zone => $tz );
 
-    # The last $day_of_week of the month: 0 to 6 days before its last day.
-    my $day = $dt->day() - ( $dt->day_of_week() - $day_of_week ) % 7;
+        # Typical times, always winter or summer time depending on the
+        # hemisphere if daylight time is used, and avoiding Ramadan, when
+        # Morocco suspends daylight time. Windows doesn't keep a history of
+        # its rules, so these are the next February 1 and August 1 rather than
+        # dates that may be in the past.
+        my @checks = (
+            [ 'current time',        $dt ],
+            [ 'time set February 1', get_next_first_of_month( $dt, 2 ) ],
+            [ 'time set August 1',   get_next_first_of_month( $dt, 8 ) ],
+        );
+        push @checks, clock_change_checks( $tz, $now )
+            if $ClockChangeZones{$windows_tz_name};
 
-    # Week 5 means the last one in the month; otherwise count whole weeks
-    # from the first one.
-    if ( $week != 5 ) {
-        $day = ( $day - 1 ) % 7 + 1 + ( $week - 1 ) * 7;
+        $OffsetChecks{$windows_tz_name} = { checks => \@checks };
+        $epochs{$windows_tz_name} = [ map { $_->[1]->epoch() } @checks ];
+    }
+    return unless %epochs;
+
+    $TZDataDifference = tz_data_version_difference();
+
+    my ( $windows, $error ) = windows_offsets_from_dotnet(%epochs);
+    unless ($windows) {
+        $DotNetFailed = 1;
+        fail("Windows' offsets come from .NET, through PowerShell");
+        diag($error);
+        return;
     }
 
-    eval {
-        $dt->set(
-            day => $day,
-            hour => $hour,
-            minute => $minute,
-            second => $second,
-            nanosecond => $millisecond * 1_000_000
-        );
-    };
-    if ($@ =~ /^Invalid local time/) {
-        # The transition time falls in the hour skipped when daylight time
-        # starts. Move forward one hour in floating time so that a transition
-        # at 23:00 (e.g. Greenland) rolls over to 00:00 the next day instead
-        # of trying to set hour 24.
-        my $time_zone = $dt->time_zone();
-        $dt->set_time_zone('floating');
-        $dt->set(
-            day => $day,
-            hour => $hour,
-            minute => $minute,
-            second => $second,
-            nanosecond => $millisecond * 1_000_000
-        );
-        $dt->add( hours => 1 );
-        $dt->set_time_zone($time_zone);
-    }
-    elsif ($@) {
-        die $@;
-    }
-
-    return $dt;
-}
-
-sub get_windows_timezone_offsets {
-    my $windows_tz_name = shift;
-    my @dates = @_;
-
-    my @offsets;
-
-    foreach my $date ( @dates ) {
-        my $windows_tz_info = get_windows_tz_info( $windows_tz_name, $date->year() );
-
-        # Daylight Savings Time not configured for this time zone in this year
-        if ( $windows_tz_info->{'standardMonth'} == 0 ) {
-            push @offsets, $windows_tz_info->{'bias'} * -1;
-            next;
-        }
-
-        # Windows gives the change back to standard time as a daylight time
-        # clock time (for example 02:00 daylight time). Built in the IANA
-        # time zone, that clock time falls one hour after the real change,
-        # so a "current time" check run in that hour can report a false
-        # mismatch. Too rare to be worth more code.
-
-        # standard time
-        my $standard_date = get_dt_by_week_and_day(
-            $date->year(),
-            $windows_tz_info->{'standardMonth'},
-            $windows_tz_info->{'standardDayOfWeek'},
-            $windows_tz_info->{'standardWeekOfMonth'},
-            $windows_tz_info->{'standardHour'},
-            $windows_tz_info->{'standardMinute'},
-            $windows_tz_info->{'standardSecond'},
-            $windows_tz_info->{'standardMilliseconds'},
-            $date->time_zone_long_name(),
-        );
-
-        # daylight time
-        my $daylight_date = get_dt_by_week_and_day(
-            $date->year(),
-            $windows_tz_info->{'daylightMonth'},
-            $windows_tz_info->{'daylightDayOfWeek'},
-            $windows_tz_info->{'daylightWeekOfMonth'},
-            $windows_tz_info->{'daylightHour'},
-            $windows_tz_info->{'daylightMinute'},
-            $windows_tz_info->{'daylightSecond'},
-            $windows_tz_info->{'daylightMilliseconds'},
-            $date->time_zone_long_name(),
-        );
-
-        my $bias = $windows_tz_info->{'bias'};
-        if ( DateTime->compare( $standard_date, $daylight_date ) < 0 ) {
-            if (
-                    ( DateTime->compare( $standard_date, $date ) <= 0 )
-                    && ( DateTime->compare( $date, $daylight_date ) < 0 )
-                ) {
-                $bias += $windows_tz_info->{'standardBias'};
-            }
-            else {
-                $bias += $windows_tz_info->{'daylightBias'};
-            }
+    foreach my $windows_tz_name ( keys %epochs ) {
+        my $result = $windows->{$windows_tz_name};
+        if ( ref $result ) {
+            $OffsetChecks{$windows_tz_name}{windows} = $result;
         }
         else {
-            if (
-                    ( DateTime->compare( $daylight_date, $date ) <= 0 )
-                    && ( DateTime->compare( $date, $standard_date ) < 0 )
-                ) {
-                $bias += $windows_tz_info->{'daylightBias'};
-            }
-            else {
-                $bias += $windows_tz_info->{'standardBias'};
-            }
+            $OffsetChecks{$windows_tz_name}{error} = $result
+                || 'PowerShell printed no line for this time zone';
         }
-        $bias *= -1;
-        push @offsets, $bias;
     }
-
-    return @offsets;
 }
 
-sub get_windows_tz_info {
-    my $windows_tz_name = shift;
-    my $year = shift;
+# Four checks around each of the next CLOCK_CHANGES clock changes in IANA: a
+# day and half an hour before, half an hour and a day after. Half an hour, so
+# that a Windows rule an hour early or an hour late is caught either way.
+sub clock_change_checks {
+    my ( $tz, $now ) = @_;
 
-    # TZI holds a single rule. In a year when a time zone changes, it can
-    # describe only that year, so prefer the rule Windows keeps for each year
-    # under "Dynamic DST" (FirstEntry to LastEntry). Years before or after that
-    # range use the first or last entry. Use TZI when there is no Dynamic DST.
-    my $tzi = $WindowsTZKey->{"${windows_tz_name}/TZI"};
-
-    my $dynamic_dst = $WindowsTZKey->{"${windows_tz_name}/Dynamic DST/"};
-    if (   $dynamic_dst
-        && defined $dynamic_dst->{'/FirstEntry'}
-        && defined $dynamic_dst->{'/LastEntry'} ) {
-        my $first_entry = registry_dword( $dynamic_dst->{'/FirstEntry'} );
-        my $last_entry  = registry_dword( $dynamic_dst->{'/LastEntry'} );
-
-        $year = $first_entry if $year < $first_entry;
-        $year = $last_entry  if $year > $last_entry;
-
-        # use the closest earlier year if a year has no entry of its own
-        for ( my $entry = $year; $entry >= $first_entry; $entry-- ) {
-            if ( defined $dynamic_dst->{"/$entry"} ) {
-                $tzi = $dynamic_dst->{"/$entry"};
-                last;
-            }
+    my @checks;
+    foreach my $change ( next_clock_changes( $tz, $now ) ) {
+        my $date = DateTime->from_epoch( epoch => $change, time_zone => $tz )->ymd();
+        foreach my $around (
+            [ 'a day before',        -SECONDS_PER_DAY ],
+            [ 'half an hour before', -SECONDS_PER_HOUR / 2 ],
+            [ 'half an hour after',  SECONDS_PER_HOUR / 2 ],
+            [ 'a day after',         SECONDS_PER_DAY ],
+            ) {
+            push @checks, [
+                "$around->[0] the clock change on $date",
+                DateTime->from_epoch( epoch => $change + $around->[1], time_zone => $tz ),
+            ];
         }
     }
 
-    # Windows time zone offsets are defined in a structure defined here and offsets are in minutes):
-    #     https://msdn.microsoft.com/en-us/library/windows/desktop/ms725481(v=vs.85).aspx
-    my $windows_tz_info = {};
-    @{$windows_tz_info}{
-            'bias',
-            'standardBias',
-            'daylightBias',
-            'standardYear',
-            'standardMonth',
-            'standardDayOfWeek',
-            'standardWeekOfMonth',
-            'standardHour',
-            'standardMinute',
-            'standardSecond',
-            'standardMilliseconds',
-            'daylightYear',
-            'daylightMonth',
-            'daylightDayOfWeek',
-            'daylightWeekOfMonth',
-            'daylightHour',
-            'daylightMinute',
-            'daylightSecond',
-            'daylightMilliseconds'
-        } = unpack("lllvvvvvvvvvvvvvvvv", $tzi);
+    return @checks;
+}
 
-    # A non-zero year would mean an absolute date (the day field is then the
-    # day of the month), which get_dt_by_week_and_day does not decode. The
-    # registry is not known to use that form; say so if it ever does.
-    foreach my $which (qw( standard daylight )) {
-        my $year_field = $windows_tz_info->{"${which}Year"};
-        diag( "$windows_tz_name: the $which date has year $year_field, which this test does not decode" )
-            if $year_field;
+# The Unix times of the next CLOCK_CHANGES changes of $tz's UTC offset within
+# CLOCK_CHANGE_DAYS days: found day by day, then to the second. Fewer if the
+# time zone stops changing its clocks.
+sub next_clock_changes {
+    my ( $tz, $now ) = @_;
+
+    my $offset_at = sub {
+        $tz->offset_for_datetime( DateTime->from_epoch( epoch => $_[0] ) );
+    };
+
+    my @changes;
+    my $offset = $offset_at->($now);
+    for ( my $day = 1; $day <= CLOCK_CHANGE_DAYS && @changes < CLOCK_CHANGES; $day++ ) {
+        my $after  = $now + $day * SECONDS_PER_DAY;
+        my $next   = $offset_at->($after);
+        next if $next == $offset;
+
+        my $before = $after - SECONDS_PER_DAY;
+        while ( $after - $before > 1 ) {
+            my $middle = int( ( $before + $after ) / 2 );
+            if   ( $offset_at->($middle) == $offset ) { $before = $middle }
+            else                                      { $after  = $middle }
+        }
+        push @changes, $after;
+        $offset = $next;
     }
 
-    return $windows_tz_info;
+    return @changes;
+}
+
+# Runs $DOTNET_OFFSETS for Windows time zone => [ Unix times ]. Returns
+# { Windows time zone => [ offsets in minutes ] or why not }, or undef and why
+# PowerShell could not be run.
+sub windows_offsets_from_dotnet {
+    my %epochs = @_;
+
+    my ( $fh, $file ) = tempfile( 'dt-tz-local-win32-XXXXXX', TMPDIR => 1, UNLINK => 1 );
+    print {$fh} join( "\t", $_, @{ $epochs{$_} } ), "\n" for sort keys %epochs;
+    close $fh or return ( undef, "Cannot write $file: $!" );
+
+    ( my $utf16 = $DOTNET_OFFSETS ) =~ s/(.)/$1\0/gs;
+    my $encoded = encode_base64( $utf16, '' );
+
+    local $ENV{'DT_TZ_LOCAL_WIN32_MOMENTS'} = $file;
+    my @lines = `powershell -NoProfile -NonInteractive -EncodedCommand $encoded`;
+    return ( undef, "PowerShell could not be started: $!" ) if $? == -1;
+    return ( undef, 'PowerShell failed (exit status ' . ( $? >> 8 ) . ')' ) if $?;
+
+    my %windows;
+    foreach my $line (@lines) {
+        $line =~ s/\s+\z//;
+        next if $line eq '';
+        my ( $windows_tz_name, @values ) = split /\t/, $line;
+        next unless defined $windows_tz_name && $epochs{$windows_tz_name};
+
+        if ( @values == 2 && $values[0] eq 'error' ) {
+            $windows{$windows_tz_name} = ".NET: $values[1]";
+        }
+        elsif ( @values == @{ $epochs{$windows_tz_name} }
+            && !grep { !/\A-?\d+(?:\.\d+)?\z/ } @values ) {
+            $windows{$windows_tz_name} = \@values;
+        }
+        else {
+            $windows{$windows_tz_name} = "unexpected output from PowerShell: $line";
+        }
+    }
+
+    return \%windows;
 }
 
 # Windows' TzVersion registry value appears to follow IANA's release
@@ -561,96 +567,50 @@ sub test_windows_zone {
     }
     else {
         SKIP: {
-            unless ( $ENV{'AUTHOR_TESTING'} ) {
-                skip (
-                    "$shown - Windows offset matches IANA offset (author testing only)",
-                    3
-                );
-            }
-            unless ($tz) {
-                skip (
-                    "Time Zone display for $shown not testable",
-                    3
-                );
-            }
-            my $dt = DateTime->now(
-                time_zone => $tz->name(),
-            );
+            my $checks = $OffsetChecks{$windows_tz_name};
+            my $count  = $checks ? scalar @{ $checks->{checks} } : 3;
 
-            # typical times always Winter or Summer time depending on hemisphere if daylight savings in use
-            # and attempting to avoid Ramadan as Morocco suspends daylight savings during Ramadan
-            # Windows doesn't keep a history of its rules, so test the next
-            # February 1 and August 1 rather than dates that may be in the past.
-            my $feb_dt = get_next_first_of_month( $dt, 2 );
-            my $aug_dt = get_next_first_of_month( $dt, 8 );
+            skip( "$shown - Windows offset matches IANA offset (author testing only)", $count )
+                unless $ENV{'AUTHOR_TESTING'};
+            skip( "Time Zone display for $shown not testable", $count )
+                unless $tz && $checks;
+            skip( "$shown - no Windows offsets from .NET", $count )
+                if $DotNetFailed;
 
-            my ($windows_offset, $windows_feb_offset, $windows_aug_offset) =
-                get_windows_timezone_offsets( $windows_tz_name, $dt, $feb_dt, $aug_dt );
-
-            # offsets in DateTime::TimeZone are in seconds
-            my $dt_offset = $dt->offset();
-            my $feb_dt_offset = $feb_dt->offset();
-            my $aug_dt_offset = $aug_dt->offset();
-
-            # convert offsets from seconds or minutes before or after UTC to hours
-            $dt_offset /= SECONDS_PER_HOUR;
-            $feb_dt_offset /= SECONDS_PER_HOUR;
-            $aug_dt_offset /= SECONDS_PER_HOUR;
-            $windows_offset /= MINUTES_PER_HOUR;
-            $windows_feb_offset /= MINUTES_PER_HOUR;
-            $windows_aug_offset /= MINUTES_PER_HOUR;
-
-            unless ( defined $TZDataDifference ) {
-                $TZDataDifference = tz_data_version_difference();
-            }
-
+            my $known_bad = $KnownBad{$windows_tz_name};
             my $obsolete = defined $WindowsTZKey->{"${windows_tz_name}/IsObsolete"}
                 && $WindowsTZKey->{"${windows_tz_name}/IsObsolete"} eq "0x00000001";
+            skip( "$shown - deprecated by Microsoft", $count )
+                if $obsolete && !defined $known_bad;
 
-            if ( $KnownBad{$windows_tz_name} ) {
-            TODO: {
-                    local $TODO = $KnownBad{$windows_tz_name};
-
-                    is(
-                        $windows_offset, $dt_offset,
-                        "$shown - Windows offset matches IANA offset for current time"
-                    );
-
-                    is(
-                        $windows_feb_offset, $feb_dt_offset,
-                        "$shown - Windows offset matches IANA offset for time set February 1"
-                    );
-
-                    is(
-                        $windows_aug_offset, $aug_dt_offset,
-                        "$shown - Windows offset matches IANA offset for time set August 1"
-                    );
-                    return;
-                }
+            unless ( $checks->{windows} ) {
+                fail("$shown - .NET gives Windows' offsets");
+                diag("$shown: $checks->{error}");
+                skip( "$shown - no Windows offsets from .NET", $count - 1 );
             }
-            elsif ( $obsolete ) {
-                skip (
-                    "$shown - deprecated by Microsoft",
-                    3
+
+            foreach my $i ( 0 .. $#{ $checks->{checks} } ) {
+                my ( $when, $dt ) = @{ $checks->{checks}[$i] };
+                is_windows_offset(
+                    $shown, $when,
+                    $checks->{windows}[$i] / MINUTES_PER_HOUR,
+                    $dt->offset() / SECONDS_PER_HOUR,
+                    $known_bad,
                 );
-            }
-            else {
-                is_windows_offset( $shown, 'current time', $windows_offset, $dt_offset );
-                is_windows_offset( $shown, 'time set February 1', $windows_feb_offset, $feb_dt_offset );
-                is_windows_offset( $shown, 'time set August 1', $windows_aug_offset, $aug_dt_offset );
             }
         }
     }
 }
 
-# Compares one Windows offset with IANA's. A mismatch is reported as TODO,
-# not a failure, only when Windows and DateTime::TimeZone are using different
+# Compares one Windows offset with IANA's, in hours. A time zone in %KnownBad
+# is TODO with its reason. Otherwise a mismatch is reported as TODO, not a
+# failure, only when Windows and DateTime::TimeZone are using different
 # releases of the time zone data; matching offsets are always plain passes.
 sub is_windows_offset {
-    my ( $windows_tz_name, $when, $windows_offset, $iana_offset ) = @_;
+    my ( $windows_tz_name, $when, $windows_offset, $iana_offset, $known_bad ) = @_;
 
-    local $TODO;
-    if ( $TZDataDifference ne '' && $windows_offset != $iana_offset ) {
+    local $TODO = $known_bad;
+    if ( !defined $TODO && $TZDataDifference ne '' && $windows_offset != $iana_offset ) {
         $TODO = $TZDataDifference;
         push @{ $Excused{$windows_tz_name} },
             "$when: Windows $windows_offset, IANA $iana_offset";

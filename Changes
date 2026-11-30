@@ -2,10 +2,14 @@
 
     - Declare Perl 5.8.4 as the minimum, the same as DateTime::TimeZone.
 
-    - Tests: for author testing, offset differences excused because Windows
-      and DateTime::TimeZone use different time zone data releases are listed
-      once at the end, and February 1 and August 1 are checked at noon
-      instead of midnight.
+    - Tests: for author testing, Windows' offsets come from .NET's
+      TimeZoneInfo (through PowerShell) instead of the test's own decoding of
+      the registry, and February 1 and August 1 are checked at noon instead of
+      midnight. The Eastern, W. Europe and Cen. Australia time zones are also
+      checked a day and half an hour either side of their next two clock
+      changes. Offset differences excused because Windows and
+      DateTime::TimeZone use different time zone data releases are listed
+      once at the end.
 
 2.10    2026-11-29
 

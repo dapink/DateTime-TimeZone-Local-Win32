@@ -54,9 +54,10 @@ The distribution is built with [Dist::Zilla](https://dzil.org/). On Windows:
 your registry against the table, loads the IANA time zone each one maps to,
 and compares each time zone's offsets with DateTime::TimeZone. If your
 DateTime::TimeZone is too old to load one of them, that test fails; upgrade
-it first (`cpanm DateTime::TimeZone`). The tests only read the registry, so
-they need no administrator prompt. `dzil test --release` adds the release
-tests that `dzil release` runs.
+it first (`cpanm DateTime::TimeZone`). Windows' offsets come from .NET
+through Windows PowerShell, so `powershell` (not `pwsh`) must be on the PATH.
+The tests only read the registry, so they need no administrator prompt.
+`dzil test --release` adds the release tests that `dzil release` runs.
 
 `t/02-registry-paths.t` tests the registry lookup for every Windows version
 against an in-memory registry, so it and `t/03-mapping-table.t` also run
