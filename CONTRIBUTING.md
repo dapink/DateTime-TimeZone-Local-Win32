@@ -24,7 +24,8 @@ offsets and daylight saving rules come from DateTime::TimeZone, so a change to
 a country's rules only needs a new DateTime::TimeZone release. This module
 only needs a change when Windows adds or renames a time zone.
 
-When adding a Windows time zone to the table:
+When adding a Windows time zone to the mapping table (`%WinToIANA` in
+`lib/DateTime/TimeZone/Local/Win32.pm`):
 
 1. If the Windows zone ID itself names an IANA zone, use that zone.
 2. Otherwise, use the IANA zone for a city listed in the Windows display name.
@@ -51,13 +52,13 @@ The distribution is built with [Dist::Zilla](https://dzil.org/). On Windows:
     dzil test
 
 `dzil test` sets `AUTHOR_TESTING`, so it checks every Windows time zone in
-your registry against the table, loads the IANA time zone each one maps to,
-and compares each time zone's offsets with DateTime::TimeZone. If your
-DateTime::TimeZone is too old to load one of them, that test fails; upgrade
-it first (`cpanm DateTime::TimeZone`). Windows' offsets come from .NET
-through Windows PowerShell, so `powershell` (not `pwsh`) must be on the PATH.
-The tests only read the registry, so they need no administrator prompt.
-`dzil test --release` adds the release tests that `dzil release` runs.
+your registry against the mapping table, loads the IANA time zone each one
+maps to, and compares each time zone's offsets with DateTime::TimeZone. If
+your DateTime::TimeZone is too old to load one of them, that test fails;
+upgrade it first (`cpanm DateTime::TimeZone`). Windows' offsets come from
+.NET through Windows PowerShell, so `powershell` (not `pwsh`) must be on the
+PATH. The tests only read the registry, so they need no administrator
+prompt. `dzil test --release` adds the release tests that `dzil release` runs.
 
 `t/02-registry-paths.t` tests the registry lookup for every Windows version
 against an in-memory registry, so it and `t/03-mapping-table.t` also run

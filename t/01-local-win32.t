@@ -135,13 +135,15 @@ END_POWERSHELL
 
 {
     my @win_tz_names = windows_tz_names();
+    my $table_checks = $ENV{'AUTOMATED_TESTING'}
+        || $ENV{'RELEASE_TESTING'}
+        || $ENV{'AUTHOR_TESTING'};
+    report_environment( scalar @win_tz_names, $table_checks );
     prepare_offset_checks(@win_tz_names) if $ENV{'AUTHOR_TESTING'};
 
     foreach my $win_tz_name (@win_tz_names) {
         SKIP: {
-            unless ( $ENV{'AUTOMATED_TESTING'}
-                || $ENV{'RELEASE_TESTING'}
-                || $ENV{'AUTHOR_TESTING'} ) {
+            unless ($table_checks) {
                 skip (
                     "$win_tz_name - Windows time zone in the table (automated, release or author testing only)",
                     4
@@ -451,29 +453,79 @@ sub windows_offsets_from_dotnet {
     return \%windows;
 }
 
-# Windows' TzVersion registry value appears to follow IANA's release
-# numbering: 0x07EA0006 is 2026, release 6, i.e. IANA 2026f. When Windows and
-# the IANA data used by DateTime::TimeZone are different releases, their
-# offsets can legitimately differ (e.g. a Windows update that hasn't been
-# installed yet), so mismatches are reported as TODO instead of failures.
-# Older Windows has no TzVersion; then the releases cannot be compared, so
-# mismatches are TODO too. Returns '' only when the releases match.
-sub tz_data_version_difference {
-    my $tz_version = $WindowsTZKey->{'/TzVersion'};
-    my $iana_release = DateTime::TimeZone->new( name => 'America/New_York' )->olson_version;
+# One line in every run, so that every report, passing or failing, shows the
+# machine's real Windows build (Win32::GetOSName can report an older Windows,
+# depending on the perl.exe), both time zone data releases, and whether the
+# registry's time zones were checked against the mapping table, which the
+# test count alone doesn't show.
+sub report_environment {
+    my ( $zone_count, $table_checks ) = @_;
 
-    unless ( defined $tz_version ) {
-        diag( "Windows TzVersion not found; IANA time zone data $iana_release" );
-        return "Windows has no TzVersion, so its time zone data cannot be compared with IANA $iana_release";
-    }
+    my ( $windows_release, $iana_release ) = tz_data_releases();
+    my $zones = $zone_count == 1 ? '1 Windows time zone' : "$zone_count Windows time zones";
+    my $checks
+        = !$zone_count  ? 'no Windows time zones found in the registry'
+        : $table_checks ? "$zones checked against the mapping table"
+        : "$zones not checked against the mapping table"
+            . ' (automated, release or author testing only)';
+
+    diag(
+        windows_build() . ', '
+            . (
+            defined $windows_release
+            ? "Windows time zone data $windows_release"
+            : 'Windows time zone data release unknown'
+            )
+            . ", IANA time zone data $iana_release; $checks"
+    );
+}
+
+# The Windows build from the registry, e.g. "Windows build 26100.33828
+# (Client)". Older Windows has no UBR (the update revision) or
+# InstallationType.
+sub windows_build {
+    my $key = $Registry->Open(
+        'LMachine/SOFTWARE/Microsoft/Windows NT/CurrentVersion/',
+        { Access => Win32::TieRegistry::KEY_READ() }
+    );
+    my $build = $key && ( $key->{'/CurrentBuildNumber'} || $key->{'/CurrentBuild'} );
+    return 'Windows build unknown' unless defined $build && length $build;
+
+    my $ubr = $key->{'/UBR'};
+    $build .= '.' . registry_dword($ubr) if defined $ubr;
+    my $type = $key->{'/InstallationType'};
+    $build .= " ($type)" if defined $type && length $type;
+
+    return "Windows build $build";
+}
+
+# Windows' and IANA's time zone data releases, e.g. ( '2026f', '2026f' ).
+# Windows' TzVersion registry value appears to follow IANA's release
+# numbering: 0x07EA0006 is 2026, release 6, i.e. IANA 2026f. Older Windows
+# has no TzVersion; then Windows' release is undef.
+sub tz_data_releases {
+    my $iana_release = DateTime::TimeZone->new( name => 'America/New_York' )->olson_version;
+    my $tz_version = $WindowsTZKey ? $WindowsTZKey->{'/TzVersion'} : undef;
+    return ( undef, $iana_release ) unless defined $tz_version;
 
     $tz_version = registry_dword( $tz_version );
     my $release = $tz_version & 0xFFFF;
     my $windows_release = ( $tz_version >> 16 )
         . ( $release >= 1 && $release <= 26 ? chr( ord('a') + $release - 1 ) : ".$release" );
 
-    diag( "Windows time zone data $windows_release, IANA time zone data $iana_release" );
+    return ( $windows_release, $iana_release );
+}
 
+# When Windows and the IANA data used by DateTime::TimeZone are different
+# releases, their offsets can legitimately differ (e.g. a Windows update that
+# hasn't been installed yet), so mismatches are reported as TODO instead of
+# failures. Without a TzVersion the releases cannot be compared, so
+# mismatches are TODO too. Returns '' only when the releases match.
+sub tz_data_version_difference {
+    my ( $windows_release, $iana_release ) = tz_data_releases();
+
+    return "Windows has no TzVersion, so its time zone data cannot be compared with IANA $iana_release"
+        unless defined $windows_release;
     return '' if $windows_release eq $iana_release;
     return "Windows time zone data $windows_release differs from IANA $iana_release used by DateTime::TimeZone";
 }
