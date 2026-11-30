@@ -1,5 +1,7 @@
 {{$NEXT}}
 
+    - Declare Perl 5.8.4 as the minimum, the same as DateTime::TimeZone.
+
 2.10    2026-11-29
 
     - Find the Windows time zone more reliably when TimeZoneKeyName is
