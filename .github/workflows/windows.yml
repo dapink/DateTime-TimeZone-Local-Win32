@@ -39,6 +39,9 @@ jobs:
         with:
           perl-version: ${{ matrix.perl }}
           distribution: strawberry
+          # The action's module cache keeps ./local for a cpanfile; this
+          # repository has no cpanfile, and cpanm below installs into Strawberry.
+          enable-modules-cache: false
 
       # Strawberry as installed, before anything is upgraded: most users have
       # its bundled (older) DateTime::TimeZone. prove -l tests this checkout's
@@ -46,7 +49,10 @@ jobs:
       - name: Show bundled versions
         run: |
           # Single quotes so PowerShell leaves the $ variables for Perl.
-          perl -e 'for my $m (qw(DateTime DateTime::TimeZone DateTime::TimeZone::Local::Win32)) { my $v = eval qq{require $m; $m->VERSION}; printf qq{%s %s\n}, $m, defined $v ? $v : q{not installed} } my $iana = eval { DateTime::TimeZone->new(name => q{America/Havana})->olson_version }; printf qq{IANA data %s\n}, defined $iana ? $iana : q{n/a}'
+          perl -Ilib -MDateTime::TimeZone::Local::Win32 -e 'print qq{prove -l tests: $INC{q{DateTime/TimeZone/Local/Win32.pm}}\n}'
+          # Last command, so that its exit status fails the step if Strawberry
+          # ever stops bundling one of these and the tests would only skip.
+          perl -e 'my $bad = 0; for my $m (qw(DateTime DateTime::TimeZone DateTime::TimeZone::Local::Win32)) { my $v = eval qq{require $m; $m->VERSION}; $bad++ unless defined $v; printf qq{%s %s\n}, $m, defined $v ? $v : q{not installed} } my $iana = eval { DateTime::TimeZone->new(name => q{America/Havana})->olson_version }; printf qq{IANA data %s\n}, defined $iana ? $iana : q{n/a}; exit($bad ? 1 : 0)'
 
       # What a user's install runs: no testing variables. -v in both bundled
       # steps, so the log shows each check by name.
@@ -74,11 +80,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-          "Windows build: $($cv.CurrentBuild).$($cv.UBR)"
+          $build = "Windows build: $($cv.CurrentBuild).$($cv.UBR)"
           $tzv = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones').TzVersion
-          'Windows TzVersion: 0x{0:X8} (year {1}, release {2})' -f $tzv, ($tzv -shr 16), ($tzv -band 0xFFFF)
+          $tzdata = 'Windows TzVersion: 0x{0:X8} (year {1}, release {2})' -f $tzv, ($tzv -shr 16), ($tzv -band 0xFFFF)
           # Single quotes so PowerShell leaves the $ variables for Perl.
-          perl -MDateTime -MDateTime::TimeZone -e 'printf qq{Perl %vd, DateTime %s, DateTime::TimeZone %s (IANA %s)\n}, $^V, $DateTime::VERSION, $DateTime::TimeZone::VERSION, DateTime::TimeZone->new(name => q{America/Havana})->olson_version'
+          $versions = perl -MDateTime -MDateTime::TimeZone -e 'printf qq{Perl %vd, DateTime %s, DateTime::TimeZone %s (IANA %s)\n}, $^V, $DateTime::VERSION, $DateTime::TimeZone::VERSION, DateTime::TimeZone->new(name => q{America/Havana})->olson_version'
+          $build
+          $tzdata
+          $versions
+          # Also on the run's summary page: when Windows and IANA data differ,
+          # offset mismatches are only TODO, so a green run would hide it.
+          "### Strawberry ${{ matrix.perl }}`n`n- $build`n- $tzdata`n- $versions`n" | Add-Content -Path $env:GITHUB_STEP_SUMMARY
 
       # Author testing adds the offset comparisons with Windows' own rules.
       - name: Run full Windows time zone test
@@ -87,3 +99,14 @@ jobs:
           AUTOMATED_TESTING: 1
           AUTHOR_TESTING: 1
         run: prove -lv t
+
+      # The release users actually install, from CPAN, with the same checks
+      # as the full test. Once master is ahead of the release, the steps
+      # above no longer test what is on CPAN. Skipped on pull requests,
+      # which are about master.
+      - name: Test the current CPAN release
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        env:
+          AUTOMATED_TESTING: 1
+          AUTHOR_TESTING: 1
+        run: cpanm --test-only --verbose DateTime::TimeZone::Local::Win32
